@@ -1,0 +1,2 @@
+Atril: lector de partituras con metronomo y teclado.
+Sube el contenido de esta carpeta a un repositorio de GitHub y crea .github/workflows/build.yml con la receta que te di en el chat.
