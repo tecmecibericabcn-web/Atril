@@ -1,0 +1,140 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Atril: partituras con metrónomo y teclado</title>
+<meta name="claude:search" content="Lector de partituras en PDF y MusicXML para móvil y tablet. Tiene metrónomo, un cursor que sigue las notas y un diagrama de piano que marca las teclas y nombra los acordes.">
+<script src="lib/opensheetmusicdisplay.min.js"></script>
+<script src="lib/pdf.min.js"></script>
+<script src="lib/pdf.worker.min.js"></script>
+<style>
+:root{--bg:#e9e6ee;--bar:#fff;--ink:#1d1a26;--line:#c9c3d4;--felt:#a3203c;color-scheme:light}
+@media (prefers-color-scheme:dark){:root:not([data-theme=light]){--bg:#15121c;--bar:#221e2c;--ink:#f1eef7;--line:#453e56;color-scheme:dark}}
+:root[data-theme=dark]{--bg:#15121c;--bar:#221e2c;--ink:#f1eef7;--line:#453e56;color-scheme:dark}
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0)}
+*{box-sizing:border-box}html,body{height:100%;margin:0}
+body{display:flex;flex-direction:column;background:var(--bg);color:var(--ink);font:15px system-ui,sans-serif}
+.row{display:flex;flex-wrap:wrap;gap:8px;align-items:center;padding:8px;background:var(--bar)}
+button,select,input,.file{font:inherit;color:var(--ink);background:var(--bg);border:1px solid var(--line);border-radius:6px;padding:8px 12px}
+.file input{display:none}input[type=number]{width:72px}
+#play{background:var(--felt);color:#fff;border-color:var(--felt);min-width:96px}
+#score{flex:1;overflow:auto;background:#fff;color:#1d1a26;min-height:0}
+#score canvas{display:block;width:100%;border-bottom:8px solid #ddd}
+#msg{padding:24px;line-height:1.5}
+#info{padding:6px 8px;background:var(--bar);min-height:32px;font-weight:600}
+#kb{overflow-x:auto;border-top:5px solid var(--felt);background:var(--bar);flex:none}
+#keys{position:relative;height:110px}
+.k{position:absolute;top:0;width:30px;height:110px;background:#fff;border:1px solid #777;border-radius:0 0 4px 4px;color:#333;font-size:10px;display:flex;align-items:flex-end;justify-content:center;padding:0 0 4px}
+.k.b{width:20px;height:68px;background:#16131d;color:#fff;z-index:2}
+.k.r{background:#e8862a;color:#000}.k.l{background:#2b8fd6;color:#fff}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<div class="row">
+<label class="file">Abrir partitura<input id="file" type="file" accept=".pdf,.xml,.musicxml,.mxl"></label>
+<button id="demo">Probar ejemplo</button>
+<select id="ex" aria-label="Clases de técnica"><option value="">Lecciones</option><optgroup label="Básico"><option value="0">Técnica: cinco dedos</option><option value="b1">Ritmo: redondas, blancas, negras</option><option value="b2">Himno de la alegría</option><option value="b3">Estrellita</option></optgroup><optgroup label="Intermedio"><option value="1">Técnica: terceras</option><option value="2">Técnica: escala de Do</option><option value="i1">Ritmo: corcheas</option><option value="i2">Fray Santiago</option><option value="i3">Minueto en Sol</option></optgroup><optgroup label="Avanzado"><option value="3">Técnica: arpegio</option><option value="4">Técnica: Hanon n.º 1</option><option value="a1">Independencia: corcheas contra negras</option><option value="a2">Ritmo: puntillo y síncopa</option><option value="a3">Independencia: movimiento contrario</option></optgroup></select>
+<select id="hand" aria-label="Manos"><option value="r">Mano derecha</option><option value="l">Mano izquierda</option><option value="b">Dos manos</option></select>
+<button id="kbt">Teclado</button>
+<label><input type="checkbox" id="snd" checked> Oír notas</label>
+<label><input type="checkbox" id="clk" checked> Metrónomo</label>
+</div>
+<div id="tip" class="row" hidden></div>
+<div id="score"><div id="msg">Abre una partitura.<br><b>MusicXML o MXL</b>: sigue las notas y las marca en el teclado.<br><b>PDF</b>: la muestra y avanza sola al tempo, con metrónomo.</div><div id="sheet"></div></div>
+<div id="info"></div>
+<div class="row">
+<button id="play">Empezar</button>
+<button id="rst">Al principio</button>
+<button id="prev">Anterior</button>
+<button id="next">Siguiente</button>
+<label>Tempo <input id="bpm" type="number" min="30" max="240" value="70"></label>
+<input id="spd" type="range" min="30" max="240" value="70" aria-label="Velocidad del metrónomo">
+<label>Pulsos <select id="num"><option>2</option><option>3</option><option selected>4</option><option>6</option></select></label>
+<label id="ppl" hidden>Compases por página <input id="bpp" type="number" min="1" value="24"></label>
+</div>
+<div id="kb"><div id="keys"></div></div>
+<script>
+const $=id=>document.getElementById(id),N=['Do','Do♯','Re','Mi♭','Mi','Fa','Fa♯','Sol','La♭','La','Si♭','Si'];
+let osmd,mode='',steps=[],i=0,cur=0,timer,ac,t0,pos0=0,beat=0,py=0,load=0;
+const keys={};let x=0;
+for(let m=36;m<=96;m++){const b=[1,3,6,8,10].includes(m%12),k=document.createElement('div');k.className='k'+(b?' b':'');k.style.left=(b?x-10:x)+'px';if(!b){x+=30;k.textContent=N[m%12]+(m%12?'':Math.floor(m/12)-1)}k.onclick=()=>{tone(m,.8);$('info').textContent=N[m%12]};$('keys').append(k);keys[m]=k}
+$('keys').style.width=x+'px';$('kb').scrollLeft=360;
+function audio(){ac=ac||new AudioContext();ac.resume();return ac}
+function beep(f,d,v,type){const a=audio(),o=a.createOscillator(),g=a.createGain();o.type=type;o.frequency.value=f;g.gain.setValueAtTime(v,a.currentTime);g.gain.exponentialRampToValueAtTime(.001,a.currentTime+d);o.connect(g).connect(a.destination);o.start();o.stop(a.currentTime+d)}
+function tone(m,d){beep(440*2**((m-69)/12),d,.15,'triangle')}
+function chord(ns){const pc=[...new Set(ns.map(n=>n%12))];if(pc.length<3)return'';const T={'':'0,4,7',m:'0,3,7','7':'0,4,7,10',maj7:'0,4,7,11',m7:'0,3,7,10',dim:'0,3,6',aug:'0,4,8',sus4:'0,5,7',sus2:'0,2,7'};const bass=Math.min(...ns)%12;for(const r of [bass,...pc]){const s=pc.map(p=>(p-r+12)%12).sort((a,b)=>a-b).join();for(const q in T)if(T[q]===s)return N[r]+q+(r!==bass?'/'+N[bass]:'')}return''}
+function show(sound){Object.values(keys).forEach(k=>k.classList.remove('r','l'));const s=steps[i];if(!s){$('info').textContent='';return}
+s.notes.forEach(n=>keys[n.m]?.classList.add(n.left?'l':'r'));const ms=s.notes.map(n=>n.m).sort((a,b)=>a-b),c=chord(ms);
+$('info').textContent=(c?c+' · ':'')+ms.map(m=>N[m%12]).join(' ');
+if(ms.length&&keys[ms.at(-1)])$('kb').scrollTo({left:(parseInt(keys[ms[0]]?.style.left||0)+parseInt(keys[ms.at(-1)].style.left))/2-innerWidth/2,behavior:'smooth'});
+if(sound&&$('snd').checked)ms.forEach(m=>tone(m,Math.min(2,s.len*60/$('bpm').value)))}
+function go(n,sound){if(!steps.length)return;n=Math.max(0,Math.min(steps.length-1,n));const c=osmd.cursor;if(n<cur){c.reset();cur=0}while(cur<n){c.next();cur++}i=n;c.show();const e=c.cursorElement;if(e){const r=e.getBoundingClientRect(),b=$('score').getBoundingClientRect();if(r.top<b.top||r.bottom>b.bottom)$('score').scrollTop+=r.top-b.top-30}show(sound)}
+function stop(){clearInterval(timer);timer=null;$('play').textContent='Empezar'}
+function start(){if(!mode){$('info').textContent='Primero abre una partitura.';return}const a=audio(),bpm=+$('bpm').value||70,n=+$('num').value,spb=60/bpm;
+if(mode==='x'&&i>=steps.length-1)go(0);
+pos0=mode==='x'?steps[i].t:0;t0=a.currentTime+n*spb;beat=-n;let played=-1;py=$('score').scrollTop;$('play').textContent='Pausa';
+timer=setInterval(()=>{const el=(a.currentTime-t0)/spb;
+if(el>=beat){if($('clk').checked||beat<0)beep((beat+n*9)%n?900:1500,.05,.3,'square');if(beat<0)$('info').textContent='Preparado: '+(-beat);beat++}
+if(el<0)return;
+if(mode==='x'){const p=pos0+el;let j=i;while(j+1<steps.length&&steps[j+1].t<=p)j++;if(j!==played){played=j;go(j,true)}const l=steps.at(-1);if(p>l.t+l.len)stop()}
+else{const c=$('sheet').firstChild;if(c)$('score').scrollTop=py+el*c.offsetHeight/((+$('bpp').value||24)*n)}},20)}
+function reset(){stop();$('tip').hidden=true;$('sheet').innerHTML='';steps=[];i=cur=0;mode='';$('msg').hidden=false;$('score').scrollTop=0;show()}
+async function openXML(data){const id=++load;reset();$('msg').textContent='Cargando…';
+try{osmd=new opensheetmusicdisplay.OpenSheetMusicDisplay($('sheet'),{autoResize:false,drawingParameters:'compacttight'});await osmd.load(data);if(id!==load)return;$('msg').hidden=true;osmd.zoom=innerWidth<600?.7:1;Object.assign(osmd.EngravingRules,{PageLeftMargin:1,PageRightMargin:1,PageTopMargin:1});$('spd').value=$('bpm').value;osmd.render();
+const c=osmd.cursor;c.reset();const it=c.iterator;
+while(!it.EndReached){const u=c.NotesUnderCursor();steps.push({t:(it.CurrentEnrolledTimestamp||it.currentTimeStamp).RealValue*4,len:Math.max(1/4,...u.map(n=>n.Length.RealValue*4)),notes:u.filter(n=>!n.isRest()).map(n=>({m:n.halfTone+12,left:n.ParentStaff.idInMusicSheet>0}))});c.next()}
+c.reset();mode='x';$('ppl').hidden=true;
+const tempo=osmd.Sheet.DefaultStartTempoInBpm;if(tempo)$('bpm').value=$('spd').value=Math.round(tempo);go(0)}
+catch(e){$('msg').hidden=false;$('msg').textContent='No se ha podido leer el archivo. Prueba a exportarlo de nuevo como MusicXML.'}}
+async function openPDF(buf){const id=++load;reset();$('msg').textContent='Cargando…';
+try{const doc=await pdfjsLib.getDocument({data:buf}).promise;if(id!==load)return;mode='p';$('msg').hidden=true;$('ppl').hidden=false;
+for(let p=1;p<=doc.numPages;p++){const pg=await doc.getPage(p),v=pg.getViewport({scale:2}),c=document.createElement('canvas');c.width=v.width;c.height=v.height;if(id!==load)return;await pg.render({canvasContext:c.getContext('2d'),viewport:v}).promise;if(id!==load)return;$('sheet').append(crop(c))}}
+catch(e){$('msg').hidden=false;$('msg').textContent='No se ha podido abrir el PDF. Comprueba que no tenga contraseña.'}}
+$('file').onchange=e=>{const f=e.target.files[0];if(!f)return;const r=new FileReader(),n=f.name.toLowerCase();
+if(n.endsWith('.pdf')){r.onload=()=>openPDF(r.result);r.readAsArrayBuffer(f)}else{r.onload=()=>openXML(r.result);n.endsWith('.mxl')?r.readAsBinaryString(f):r.readAsText(f)}e.target.value=''};
+$('demo').onclick=()=>{const nt=(p,o,st,ch)=>`<note>${ch?'<chord/>':''}<pitch><step>${p}</step><octave>${o}</octave></pitch><duration>4</duration><type>whole</type><staff>${st}</staff></note>`;
+const bars=[['C4','E4','G4','C3'],['C4','E4','A4','A2'],['C4','F4','A4','F2'],['B3','D4','G4','G2']];
+openXML('<?xml version="1.0"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'+bars.map((b,k)=>`<measure number="${k+1}">${k?'':'<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'}${b.slice(0,3).map((s,j)=>nt(s[0],s[1],1,j)).join('')}<backup><duration>4</duration></backup>${nt(b[3][0],b[3][1],2)}</measure>`).join('')+'</part></score-partwise>')};
+const EX=[
+['Muñeca quieta y dedos curvados. Que las cinco notas suenen igual de fuerte.',[0,1,2,3,4,3,2,1],'12345432','54321234'],
+['Levanta poco los dedos y busca un sonido parejo, sin correr en los dedos fuertes.',[0,2,1,3,2,4,3,1],'13243542','53423124'],
+['Atención al paso del pulgar: deslízalo por debajo sin girar el codo.',[0,1,2,3,4,5,6,7,7,6,5,4,3,2,1,0],'1231234554321321','5432132112312345'],
+['Acompaña con el brazo el salto, sin estirar la mano con tensión.',[0,2,4,7,7,4,2,0],'12355321','54211245'],
+['El patrón sube una nota cada dos compases. Si notas tensión o dolor, para y descansa.',[0,2,3,4,5,4,3,2],'12345432','54321234']];
+const S={
+b1:['Cuenta en voz alta: la redonda dura 4 pulsos, la blanca 2 y la negra 1.',4,'C4w|D4h E4h|F4 E4 D4 C4|C4w','C3w|G2h C3h|F2h G2h|C3w'],
+b2:['Canta las notas mientras tocas. Aprende de dos en dos compases.',4,'E4 E4 F4 G4|G4 F4 E4 D4|C4 C4 D4 E4|E4q. D4e D4h|E4 E4 F4 G4|G4 F4 E4 D4|C4 C4 D4 E4|D4q. C4e C4h','C3w|G2w|C3w|G2w|C3w|G2w|C3w|G2h C3h'],
+b3:['La izquierda va suave, para que se oiga la melodía.',4,'C4 C4 G4 G4|A4 A4 G4h|F4 F4 E4 E4|D4 D4 C4h','C3h E3h|F3h E3h|D3h C3h|G2h C3h'],
+i1:['Dos corcheas por pulso: cuenta «uno y dos y».',4,'C4e D4e E4e F4e G4 G4|A4e G4e F4e E4e D4h|E4e F4e G4e E4e D4e E4e F4e D4e|C4w','C3h E3h|F3h G3h|C3h G2h|C3w'],
+i2:['Cuando te salga, prueba a cantar la melodía y tocar solo la izquierda.',4,'C4 D4 E4 C4|C4 D4 E4 C4|E4 F4 G4h|E4 F4 G4h|G4e A4e G4e F4e E4 C4|G4e A4e G4e F4e E4 C4|C4 G3 C4h|C4 G3 C4h',Array(8).fill('C3h G2h').join('|')],
+i3:['Primer fragmento, atribuido a Petzold, con bajo simplificado. Compás de 3: acentúa el primer pulso. Atención al Fa sostenido.',3,'D5 G4e A4e B4e C5e|D5 G4 G4|E5 C5e D5e E5e F#5e|G5 G4 G4|C5 D5e C5e B4e A4e|B4 C5e B4e A4e G4e|F#4 G4e A4e B4e G4e|A4h.','G3h.|B3h.|C4h.|B3h.|A3h.|G3h.|D3h.|D3h.'],
+a1:['La izquierda marca el pulso sin acelerarse. Estudia primero muy despacio.',4,'C4e D4e E4e F4e G4e F4e E4e D4e|C4e E4e D4e F4e E4e G4e F4e D4e|C4w','C3 G3 E3 G3|C3 G3 F3 G3|C3w'],
+a2:['El puntillo alarga la nota la mitad. La izquierda te sirve de referencia.',4,'C4q. D4e E4q. F4e|G4e A4 G4e E4h|F4q. E4e D4e E4 D4e|C4w','C3 G3 C3 G3|C3 G3 C3 G3|G2 G3 G2 G3|C3w'],
+a3:['Las manos se abren y se cierran en espejo. Vigila los pasos del pulgar.',4,'C4e D4e E4e F4e G4e A4e B4e C5e|C5e B4e A4e G4e F4e E4e D4e C4e|C4w','C3e B2e A2e G2e F2e E2e D2e C2e|C2e D2e E2e F2e G2e A2e B2e C3e|C3w']};
+async function song(v){const [tip,beats,r,l]=S[v],h=$('hand').value,bpm=$('bpm').value,R=r.split('|'),L=l.split('|'),D={w:8,h:4,q:2,e:1},T={w:'whole',h:'half',q:'quarter',e:'eighth'};
+const part=(bar,st)=>{if(h!=='b'&&(h==='r')!==(st===1))return{x:`<note><rest measure="yes"/><duration>${beats*2}</duration><voice>${st}</voice><staff>${st}</staff></note>`};return{x:bar.split(' ').map(t=>{const [,p,s,o,u='q',dot]=t.match(/^([A-G])(#?)(\d)([whqe])?(\.)?$/);return`<note><pitch><step>${p}</step>${s?'<alter>1</alter>':''}<octave>${o}</octave></pitch><duration>${D[u]*(dot?1.5:1)}</duration><voice>${st}</voice><type>${T[u]}</type>${dot?'<dot/>':''}<staff>${st}</staff></note>`}).join('')}};
+const m=R.map((bar,k)=>`<measure number="${k+1}">${k?'':`<attributes><divisions>2</divisions><time><beats>${beats}</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>`}${part(bar,1).x}<backup><duration>${beats*2}</duration></backup>${part(L[k],2).x}</measure>`).join('');
+$('num').value=beats;await openXML('<?xml version="1.0"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'+m+'</part></score-partwise>');
+$('bpm').value=$('spd').value=bpm;$('tip').textContent=tip;$('tip').hidden=false}
+async function lesson(){const v=$('ex').value;if(v==='')return;if(S[v])return song(v);const [tip,seq,fr,fl]=EX[v],h=$('hand').value,bpm=$('bpm').value;
+const d=v==='4'?[0,1,2,3,4,5,6].flatMap(s=>seq.map(n=>n+s)):[...seq,...seq];
+const note=(deg,oct,st,f)=>`<note><pitch><step>${'CDEFGAB'[deg%7]}</step><octave>${oct+Math.floor(deg/7)}</octave></pitch><duration>${f?1:4}</duration><voice>${st}</voice><type>${f?'quarter':'whole'}</type><staff>${st}</staff>${f?`<notations><technical><fingering>${f}</fingering></technical></notations>`:''}</note>`;
+const part=(k,st)=>{if(h!=='b'&&(h==='r')!==(st===1))return`<note><rest measure="yes"/><duration>4</duration><voice>${st}</voice><staff>${st}</staff></note>`;const oct=st===1?4:3,f=st===1?fr:fl;return k*4>=d.length?note(0,oct,st):d.slice(k*4,k*4+4).map((n,j)=>note(n,oct,st,f[(k*4+j)%f.length])).join('')};
+let m='';for(let k=0;k<=d.length/4;k++)m+=`<measure number="${k+1}">${k?'':'<attributes><divisions>1</divisions><time><beats>4</beats><beat-type>4</beat-type></time><staves>2</staves><clef number="1"><sign>G</sign><line>2</line></clef><clef number="2"><sign>F</sign><line>4</line></clef></attributes>'}${part(k,1)}<backup><duration>4</duration></backup>${part(k,2)}</measure>`;
+$('num').value=4;await openXML('<?xml version="1.0"?><score-partwise version="3.1"><part-list><score-part id="P1"><part-name>Piano</part-name></score-part></part-list><part id="P1">'+m+'</part></score-partwise>');
+$('bpm').value=$('spd').value=bpm;$('tip').textContent=tip;$('tip').hidden=false}
+$('ex').onchange=$('hand').onchange=lesson;
+$('file').addEventListener('change',()=>$('ex').value='');
+$('demo').addEventListener('click',()=>$('ex').value='');
+$('play').onclick=()=>timer?stop():start();
+$('rst').onclick=()=>{stop();if(mode==='x')go(0);$('score').scrollTop=0};
+$('prev').onclick=()=>{stop();go(i-1,true)};$('next').onclick=()=>{stop();go(i+1,true)};
+$('bpm').onchange=$('num').onchange=()=>{$('spd').value=$('bpm').value;if(timer){stop();start()}};
+$('spd').oninput=()=>$('bpm').value=$('spd').value;$('spd').onchange=$('bpm').onchange;
+function crop(c){const w=c.width,h=c.height,d=c.getContext('2d').getImageData(0,0,w,h).data;let a=w,b=h,r=0,s=0;for(let y=0;y<h;y+=2)for(let x=0;x<w;x+=2)if(d[(y*w+x)*4]<180){a=Math.min(a,x);r=Math.max(r,x);b=Math.min(b,y);s=Math.max(s,y)}if(r<=a)return c;a=Math.max(0,a-12);b=Math.max(0,b-12);const o=document.createElement('canvas');o.width=Math.min(w,r+12)-a;o.height=Math.min(h,s+12)-b;o.getContext('2d').drawImage(c,a,b,o.width,o.height,0,0,o.width,o.height);return o}
+$('kbt').onclick=()=>$('kb').hidden=!$('kb').hidden;
+</script>
+</body>
+</html>
